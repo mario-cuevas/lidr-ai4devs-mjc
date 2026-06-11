@@ -7,7 +7,7 @@ Mario Javier Cuevas
 AI Resume Agent - Chatbot de Portfolio Profesional
 
 #### **0.3. Descripción breve**
-Servicio backend encargado de la descarga automatizada de comprobantes (invoices) desde múltiples proveedores mediante scrappers específicos, orquestados como tareas asíncronas utilizando Celery.  
+Servicio backend encargado de la descarga automatizada de comprobantes (invoices) desde múltiples proveedores mediante scrapers específicos, orquestados como tareas asíncronas utilizando Celery.  
 Una vez descargados, los documentos son almacenados en S3 y enviados a un servicio externo de procesamiento mediante API REST.
 
 ### **0.4. URL del proyecto:**
@@ -46,21 +46,28 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 - Trazabilidad centralizada de ejecuciones
 
 #### **Usuarios**
-- Usuarios operativos del sistema principal
-- Sistemas externos consumidores del pipeline de procesamiento
+- Usuarios operativos de un sistema de computo de gastos por clientes ya existente y en funcionamiento, donde actualmente el procesamiento se realiza de manera manual. 
+
 
 ---
 
 #### **1.2. Funcionalidades principales**
 
-##### 📥 Scrappers por proveedor
-- Cada proveedor tiene un scrapper independiente
-- Lógica específica por portal / API
-- Soporte para múltiples fuentes heterogéneas
+##### 📥 Scrapers y parsers por proveedor
+- Cada proveedor tiene un scraper y un parser independientes
+- Lógica específica por portal / API y mapeo al contrato de API
+- Las fuentes de facturas externas pueden ser CSV, PDFs y APIs
+
+#### Scrapers vs Parsers
+
+- **Scraper:** componente encargado de obtener el dato crudo desde la fuente (descarga de PDF, lectura de CSV/JSONL, llamadas a APIs externas) y de persistir el raw (por ejemplo, en S3). No realiza mapeos finales de campos.
+- **Parser:** componente que procesa el raw entregado por el scraper, extrae y normaliza los campos según el contrato de API del sistema principal (validación de formatos, mapeo campo-a-campo, generación del payload final).
+- **Separación de responsabilidades:** mantener scrapers y parsers como piezas desacopladas permite re-procesar archivos ya descargados (re-run del parser) sin volver a descargar, y facilita pruebas aisladas de extracción y de mapeo.
+- **Recomendación operativa:** los scrapers deben subir el raw con metadatos (checksum, origen, timestamp) y encolar trabajos de parsing; los parsers deben validar frente al JSON Schema del contrato y emitir resultados trazables.
 
 ##### ⚙️ Orquestación con Celery
 - Ejecución asincrónica
-- Tarea principal que dispara múltiples scrappers
+- Tarea principal que dispara múltiples scrapers
 - Soporte para ejecución individual o masiva
 
 ##### ☁️ Almacenamiento en S3
@@ -112,10 +119,10 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 - Persistencia de estados
 
 ##### ⚙️ Celery
-- Orquestación de scrappers
+- Orquestación de scrapers
 - Ejecución distribuida
 
-##### 🔗 Scrappers
+##### 🔗 scrapers
 - Implementaciones específicas por proveedor
 - Encapsulación de lógica de scraping
 
@@ -167,7 +174,7 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 ### 4. Especificación de la API
 
 #### **Base URL**
-`/api/v1/scrappers`
+`/api/v1/scrapers`
 
 ---
 
@@ -187,7 +194,7 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 ]
 ```
 
-#### Endpoint 2: Ejecutar scrapper individual
+#### Endpoint 2: Ejecutar scraper individual
 
 **POST** /run
 
@@ -196,7 +203,7 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 {  "provider_id": 1}
 ```
 
-#### Endpoint 3: Ejecutar todos los scrappers
+#### Endpoint 3: Ejecutar todos los scrapers
 
 **POST** `/run-all`
 
@@ -204,4 +211,37 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 
 ### 5. Historias de Usuario
 
-🔜 Placeholder – definir posteriormente
+A continuación tres historias de usuario (alcance: implementar al menos un scraper por tipo: PDF, CSV/JSONL y API). Todas orientadas a scrapear invoices y mapear los datos exactamente según el contrato de API del sistema principal.
+
+- **Fuente: PDF (invoices)**
+  - **Historia:** Como analista, quiero un scraper que descargue PDFs de invoices, extraiga texto y metadatos y los normalice según el contrato de API del sistema principal para su ingestión automática.
+  - **Criterios de aceptación:**
+    - Extrae y normaliza los campos obligatorios del contrato (por ejemplo: `invoice_id`, `amount`, `currency`, `issue_date`, `due_date`, `vendor{name, vat}`, `line_items[{description, qty, unit_price, total}]`, `status`).
+    - Detecta si el PDF es un escaneo y marca la necesidad de OCR; si aplica, realiza OCR y valida la calidad mínima de extracción.
+    - Conserva metadatos del archivo (checksum, fecha de creación) y sube el PDF a S3.
+    - Registra errores de parsing y produce un archivo de reporte con ejemplos de PDFs que fallaron.
+
+- **Fuente: CSV / JSONL (invoices)**
+  - **Historia:** Como ingeniero de datos, quiero un scraper que procese archivos CSV o JSONL con invoices y transforme cada registro al esquema del contrato de API para permitir ingestión por lotes.
+  - **Criterios de aceptación:**
+    - Mapea columnas/atributos al esquema esperado (soporta mapeo configurable de nombres de campo).
+    - Detecta y reporta filas/entradas malformadas sin interrumpir el procesamiento del lote.
+    - Genera un resumen al final del lote: total, procesados, con errores, y exporta un CSV/JSONL de errores.
+    - Permite procesamiento por lotes y resume throughput (registros/s).
+
+- **Fuente: API externa (invoices)**
+  - **Historia:** Como integrador, quiero un scraper que consulte APIs externas que exponen invoices y normalice la respuesta al contrato de API interno para poder enviarlos al flujo de procesamiento.
+  - **Criterios de aceptación:**
+    - Consume endpoints de ejemplo y mapea la respuesta a los campos del contrato interno.
+    - Implementa paginación, reintentos con backoff exponencial y manejo de límites de tasa.
+    - Soporta autenticación por API Key y OAuth2 (incluye renovación automática de tokens cuando aplique).
+    - Registra métricas de ingestión (latencia, éxitos, fallos) y ofrece logs trazables por invoice.
+
+**Criterios transversales (todos los scrapers):**
+
+- Emitir logs con trazabilidad (origen, timestamp, checksum del raw).
+- Producir payloads que validen frente al JSON Schema del contrato de API del sistema principal.
+- Incluir tests unitarios para mapeos y tests de integración que simulen la ingestión (mocks del endpoint de destino).
+- Documentar el mapeo campo a campo en el repositorio y añadir ejemplos de payloads de prueba.
+
+_Acción requerida:_ por favor proporciona el contrato de API (JSON Schema o lista de campos obligatorios/opcionales) para completar el mapeo exacto y añadir ejemplos de payloads esperados.
