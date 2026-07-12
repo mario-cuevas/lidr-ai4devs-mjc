@@ -88,6 +88,8 @@ Centralizar y automatizar la descarga de comprobantes desde distintos proveedore
 
 #### **2.1. Diagrama de arquitectura**
 
+Ver diagrama en [docs/diagramas/ARCHITECTURE.md](docs/diagramas/ARCHITECTURE.md).
+
 ---
 
 #### **2.2. Stack tecnológico**
